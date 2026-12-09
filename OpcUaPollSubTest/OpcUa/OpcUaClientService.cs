@@ -20,23 +20,29 @@ public class OpcUaClientService : IDisposable
     private Session? _pollSession;
     private Session? _subSession;
     private Subscription? _subscription;
+    private ConfiguredEndpoint? _endpoint;
     private System.Threading.Timer? _pollTimer;
+    private int _pollBusy;
     private readonly List<string> _pollNodeIds = [];
     private readonly object _pollLock = new();
 
     public const string DefaultPollSessionName = "OpcUaPollSubTest_Poll";
     public const string DefaultSubSessionName = "OpcUaPollSubTest_Sub";
 
-    /// <summary>Polling 전용 session 이름. 다음 Connect부터 적용된다.</summary>
+    /// <summary>Polling 전용 session 이름. Start Polling으로 session을 새로 만들 때 적용된다.</summary>
     public string PollSessionName { get; set; } = DefaultPollSessionName;
 
-    /// <summary>Subscription 전용 session 이름. 다음 Connect부터 적용된다.</summary>
+    /// <summary>Subscription 전용 session 이름. 구독용 session을 새로 만들 때 적용된다.</summary>
     public string SubSessionName { get; set; } = DefaultSubSessionName;
 
     public event EventHandler<NodeValueChangedEventArgs>? ValueChanged;
     public event EventHandler<string>? LogMessage;
 
-    public bool IsConnected => _pollSession?.Connected == true && _subSession?.Connected == true;
+    /// <summary>서버 endpoint 확인이 끝난 상태. session은 실제로 쓸 때(Start Polling / Subscribe) 만든다.</summary>
+    public bool IsConnected => _endpoint != null;
+
+    public bool IsPollSessionActive => _pollSession?.Connected == true;
+    public bool IsSubSessionActive => _subSession?.Connected == true;
 
     public async Task ConnectAsync(string endpointUrl, bool useSecurity = false)
     {
@@ -84,22 +90,9 @@ public class OpcUaClientService : IDisposable
         var endpointConfig = EndpointConfiguration.Create(_config);
         var endpoint = new ConfiguredEndpoint(null, selectedEndpoint, endpointConfig);
 
-        // 연결 도중 설정이 바뀌어도 로그와 실제 이름이 어긋나지 않도록 값을 먼저 복사한다.
-        string pollName = PollSessionName;
-        string subName = SubSessionName;
-
-        _pollSession = await CreateSessionAsync(endpoint, pollName);
-        try
-        {
-            _subSession = await CreateSessionAsync(endpoint, subName);
-        }
-        catch
-        {
-            CloseSession(ref _pollSession);
-            throw;
-        }
-
-        Log($"Connected: {endpointUrl} (poll session: '{pollName}', sub session: '{subName}')");
+        // Connect는 endpoint 확인까지만 한다. session은 Start Polling / 첫 Subscribe 때 각각 만든다.
+        _endpoint = endpoint;
+        Log($"Connected: {endpointUrl} (session은 Start Polling / Subscribe 시 생성)");
     }
 
     private Task<Session> CreateSessionAsync(ConfiguredEndpoint endpoint, string sessionName) =>
@@ -122,9 +115,8 @@ public class OpcUaClientService : IDisposable
     public void Disconnect()
     {
         StopPolling();
-        RemoveSubscription();
-        CloseSession(ref _pollSession);
-        CloseSession(ref _subSession);
+        CloseSubscriptionSession();
+        _endpoint = null;
         Log("Disconnected");
     }
 
@@ -145,23 +137,59 @@ public class OpcUaClientService : IDisposable
             _pollNodeIds.Remove(nodeId);
     }
 
-    public void StartPolling(int intervalMs)
+    /// <summary>Polling 전용 session을 만들고(없을 때) 주기적 Read를 시작한다.</summary>
+    public async Task StartPollingAsync(int intervalMs)
     {
-        _pollTimer?.Dispose();
-        _pollTimer = new System.Threading.Timer(_ =>
-        {
-            try { Poll(); }
-            catch (Exception ex) { Log($"Poll error: {ex.Message}"); }
-        }, null, 0, intervalMs);
+        if (_endpoint == null) throw new InvalidOperationException("서버에 연결되어 있지 않습니다.");
 
+        _pollTimer?.Dispose();
+        _pollTimer = null;
+
+        if (_pollSession is not { Connected: true })
+        {
+            CloseSession(ref _pollSession);
+            string name = PollSessionName;
+            _pollSession = await CreateSessionAsync(_endpoint, name);
+            Log($"Poll session created: '{name}'");
+        }
+
+        _pollTimer = new System.Threading.Timer(_ => PollTick(), null, 0, intervalMs);
         Log($"Polling started (interval: {intervalMs} ms)");
     }
 
+    /// <summary>실행 중인 Polling 주기를 바꾼다. 중지 상태면 아무 일도 하지 않는다.</summary>
+    public void SetPollInterval(int intervalMs)
+    {
+        if (_pollTimer == null) return;
+        _pollTimer.Change(intervalMs, intervalMs);
+        Log($"Polling interval changed: {intervalMs} ms");
+    }
+
+    /// <summary>Polling을 멈추고 Polling 전용 session도 닫는다.</summary>
     public void StopPolling()
     {
+        bool wasRunning = _pollTimer != null;
         _pollTimer?.Dispose();
         _pollTimer = null;
-        Log("Polling stopped");
+
+        if (_pollSession != null)
+        {
+            CloseSession(ref _pollSession);
+            Log("Poll session closed");
+        }
+        if (wasRunning) Log("Polling stopped");
+    }
+
+    private void PollTick()
+    {
+        // 이전 Read가 아직 끝나지 않았으면 건너뛴다(겹쳐 실행되면 실제 주기가 흐트러진다).
+        if (Interlocked.Exchange(ref _pollBusy, 1) == 1) return;
+        try { Poll(); }
+        catch (Exception ex)
+        {
+            if (_pollTimer != null) Log($"Poll error: {ex.Message}");
+        }
+        finally { Interlocked.Exchange(ref _pollBusy, 0); }
     }
 
     private void Poll()
@@ -203,9 +231,21 @@ public class OpcUaClientService : IDisposable
 
     // ── Subscription ──────────────────────────────────────────────────────
 
-    public void EnsureSubscription(int publishingIntervalMs = 1000)
+    /// <summary>Subscription 전용 session과 Subscription을 만든다(이미 있으면 그대로 둔다).</summary>
+    public async Task EnsureSubscriptionAsync(int publishingIntervalMs = 1000)
     {
-        if (_subSession == null || _subscription != null) return;
+        if (_endpoint == null) throw new InvalidOperationException("서버에 연결되어 있지 않습니다.");
+
+        if (_subSession is not { Connected: true })
+        {
+            RemoveSubscription();
+            CloseSession(ref _subSession);
+            string name = SubSessionName;
+            _subSession = await CreateSessionAsync(_endpoint, name);
+            Log($"Subscription session created: '{name}'");
+        }
+
+        if (_subscription != null) return;
 
         _subscription = new Subscription(_subSession.DefaultSubscription)
         {
@@ -214,7 +254,34 @@ public class OpcUaClientService : IDisposable
         };
         _subSession.AddSubscription(_subscription);
         _subscription.Create();
-        Log($"Subscription created (pub interval: {publishingIntervalMs} ms)");
+        Log($"Subscription created (requested: {publishingIntervalMs} ms, server revised: {_subscription.CurrentPublishingInterval} ms)");
+    }
+
+    /// <summary>이미 만들어진 Subscription의 publishing interval을 바꾼다.</summary>
+    public void SetPublishingInterval(int publishingIntervalMs)
+    {
+        if (_subscription == null) return;
+        try
+        {
+            _subscription.PublishingInterval = publishingIntervalMs;
+            _subscription.Modify();
+            Log($"Publishing interval changed (requested: {publishingIntervalMs} ms, server revised: {_subscription.CurrentPublishingInterval} ms)");
+        }
+        catch (Exception ex)
+        {
+            Log($"Publishing interval change failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Subscription과 Subscription 전용 session을 닫는다.</summary>
+    public void CloseSubscriptionSession()
+    {
+        RemoveSubscription();
+        if (_subSession != null)
+        {
+            CloseSession(ref _subSession);
+            Log("Subscription session closed");
+        }
     }
 
     public void AddSubscriptionNode(string nodeId)
@@ -233,7 +300,7 @@ public class OpcUaClientService : IDisposable
             DisplayName = nodeId,
             StartNodeId = parsedId,
             AttributeId = Attributes.Value,
-            SamplingInterval = 500,
+            SamplingInterval = -1, // -1: Subscription의 publishing interval을 그대로 따른다
             QueueSize = 10,
             DiscardOldest = true
         };
@@ -241,7 +308,11 @@ public class OpcUaClientService : IDisposable
 
         _subscription.AddItem(item);
         _subscription.ApplyChanges();
-        Log($"Subscribed: {nodeId}");
+
+        if (item.Status?.Error != null && ServiceResult.IsBad(item.Status.Error))
+            Log($"Subscribe failed: {nodeId} - {item.Status.Error}");
+        else
+            Log($"Subscribed: {nodeId} (sampling interval: {item.Status?.SamplingInterval} ms)");
     }
 
     /// <summary>

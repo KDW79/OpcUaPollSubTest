@@ -29,6 +29,9 @@ public partial class MainForm : Form
         pollSessionTextBox.Text = _client.PollSessionName;
         subSessionTextBox.Text = _client.SubSessionName;
 
+        pollIntervalNumeric.ValueChanged += pollIntervalNumeric_ValueChanged;
+        subIntervalNumeric.ValueChanged += subIntervalNumeric_ValueChanged;
+
         UpdateConnectionButtons(false);
     }
 
@@ -86,7 +89,7 @@ public partial class MainForm : Form
 
         _client.PollSessionName = name;
         pollSessionTextBox.Text = name;
-        AppendLog($"Polling session name set: '{name}'" + (_client.IsConnected ? " (다음 Connect부터 적용)" : ""));
+        AppendLog($"Polling session name set: '{name}'" + (_client.IsPollSessionActive ? " (다음 Start Polling부터 적용)" : ""));
     }
 
     private void setSubSessionButton_Click(object sender, EventArgs e)
@@ -100,7 +103,7 @@ public partial class MainForm : Form
 
         _client.SubSessionName = name;
         subSessionTextBox.Text = name;
-        AppendLog($"Subscription session name set: '{name}'" + (_client.IsConnected ? " (다음 Connect부터 적용)" : ""));
+        AppendLog($"Subscription session name set: '{name}'" + (_client.IsSubSessionActive ? " (구독 session을 새로 만들 때 적용)" : ""));
     }
 
     // ── Connection ────────────────────────────────────────────────────────
@@ -183,7 +186,7 @@ public partial class MainForm : Form
         AppendLog($"Poll node removed: {item.NodeId}");
     }
 
-    private void startPollingButton_Click(object sender, EventArgs e)
+    private async void startPollingButton_Click(object sender, EventArgs e)
     {
         if (!_client.IsConnected)
         {
@@ -197,10 +200,19 @@ public partial class MainForm : Form
             return;
         }
 
-        int interval = (int)pollIntervalNumeric.Value;
-        _client.StartPolling(interval);
         startPollingButton.Enabled = false;
-        stopPollingButton.Enabled = true;
+        try
+        {
+            int interval = (int)pollIntervalNumeric.Value;
+            await _client.StartPollingAsync(interval);
+            stopPollingButton.Enabled = true;
+        }
+        catch (Exception ex)
+        {
+            startPollingButton.Enabled = true;
+            AppendLog($"Polling 시작 실패: {ex.Message}");
+            MessageBox.Show($"Polling 시작 실패:\n{ex.Message}", "오류", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 
     private void stopPollingButton_Click(object sender, EventArgs e)
@@ -210,9 +222,17 @@ public partial class MainForm : Form
         stopPollingButton.Enabled = false;
     }
 
+    /// <summary>Polling 중에 Interval 값을 바꾸면 바로 반영한다.</summary>
+    private void pollIntervalNumeric_ValueChanged(object? sender, EventArgs e)
+        => _client.SetPollInterval((int)pollIntervalNumeric.Value);
+
+    /// <summary>구독이 만들어진 뒤 Pub. Interval 값을 바꾸면 바로 반영한다.</summary>
+    private void subIntervalNumeric_ValueChanged(object? sender, EventArgs e)
+        => _client.SetPublishingInterval((int)subIntervalNumeric.Value);
+
     // ── Subscription ──────────────────────────────────────────────────────
 
-    private void addSubNodeButton_Click(object sender, EventArgs e)
+    private async void addSubNodeButton_Click(object sender, EventArgs e)
     {
         if (!_client.IsConnected)
         {
@@ -230,9 +250,23 @@ public partial class MainForm : Form
             return;
         }
 
-        int pubInterval = (int)subIntervalNumeric.Value;
-        _client.EnsureSubscription(pubInterval);
-        _client.AddSubscriptionNode(nodeId);
+        addSubNodeButton.Enabled = false;
+        try
+        {
+            int pubInterval = (int)subIntervalNumeric.Value;
+            await _client.EnsureSubscriptionAsync(pubInterval);
+            _client.AddSubscriptionNode(nodeId);
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"구독 실패: {ex.Message}");
+            MessageBox.Show($"구독 실패:\n{ex.Message}", "오류", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+        finally
+        {
+            addSubNodeButton.Enabled = _client.IsConnected;
+        }
 
         if (existing != null)
         {
