@@ -17,16 +17,26 @@ public class NodeValueChangedEventArgs : EventArgs
 public class OpcUaClientService : IDisposable
 {
     private Opc.Ua.ApplicationConfiguration? _config;
-    private Session? _session;
+    private Session? _pollSession;
+    private Session? _subSession;
     private Subscription? _subscription;
     private System.Threading.Timer? _pollTimer;
     private readonly List<string> _pollNodeIds = [];
     private readonly object _pollLock = new();
 
+    public const string DefaultPollSessionName = "OpcUaPollSubTest_Poll";
+    public const string DefaultSubSessionName = "OpcUaPollSubTest_Sub";
+
+    /// <summary>Polling 전용 session 이름. 다음 Connect부터 적용된다.</summary>
+    public string PollSessionName { get; set; } = DefaultPollSessionName;
+
+    /// <summary>Subscription 전용 session 이름. 다음 Connect부터 적용된다.</summary>
+    public string SubSessionName { get; set; } = DefaultSubSessionName;
+
     public event EventHandler<NodeValueChangedEventArgs>? ValueChanged;
     public event EventHandler<string>? LogMessage;
 
-    public bool IsConnected => _session?.Connected == true;
+    public bool IsConnected => _pollSession?.Connected == true && _subSession?.Connected == true;
 
     public async Task ConnectAsync(string endpointUrl, bool useSecurity = false)
     {
@@ -74,25 +84,47 @@ public class OpcUaClientService : IDisposable
         var endpointConfig = EndpointConfiguration.Create(_config);
         var endpoint = new ConfiguredEndpoint(null, selectedEndpoint, endpointConfig);
 
-        _session = await Task.Run(() => Session.Create(
-            _config,
+        // 연결 도중 설정이 바뀌어도 로그와 실제 이름이 어긋나지 않도록 값을 먼저 복사한다.
+        string pollName = PollSessionName;
+        string subName = SubSessionName;
+
+        _pollSession = await CreateSessionAsync(endpoint, pollName);
+        try
+        {
+            _subSession = await CreateSessionAsync(endpoint, subName);
+        }
+        catch
+        {
+            CloseSession(ref _pollSession);
+            throw;
+        }
+
+        Log($"Connected: {endpointUrl} (poll session: '{pollName}', sub session: '{subName}')");
+    }
+
+    private Task<Session> CreateSessionAsync(ConfiguredEndpoint endpoint, string sessionName) =>
+        Task.Run(() => Session.Create(
+            _config!,
             endpoint,
             false,
-            "OpcUaPollSubTest",
+            sessionName,
             60000u,
             new UserIdentity(new AnonymousIdentityToken()),
             null));
 
-        Log($"Connected: {endpointUrl}");
+    private static void CloseSession(ref Session? session)
+    {
+        try { session?.Close(); } catch { }
+        session?.Dispose();
+        session = null;
     }
 
     public void Disconnect()
     {
         StopPolling();
         RemoveSubscription();
-        try { _session?.Close(); } catch { }
-        _session?.Dispose();
-        _session = null;
+        CloseSession(ref _pollSession);
+        CloseSession(ref _subSession);
         Log("Disconnected");
     }
 
@@ -134,7 +166,8 @@ public class OpcUaClientService : IDisposable
 
     private void Poll()
     {
-        if (_session is not { Connected: true }) return;
+        var session = _pollSession;
+        if (session is not { Connected: true }) return;
 
         List<string> nodes;
         lock (_pollLock)
@@ -148,7 +181,7 @@ public class OpcUaClientService : IDisposable
             AttributeId = Attributes.Value
         }));
 
-        _session.Read(
+        session.Read(
             null, 0, TimestampsToReturn.Both, readValues,
             out DataValueCollection results,
             out DiagnosticInfoCollection _);
@@ -172,14 +205,14 @@ public class OpcUaClientService : IDisposable
 
     public void EnsureSubscription(int publishingIntervalMs = 1000)
     {
-        if (_session == null || _subscription != null) return;
+        if (_subSession == null || _subscription != null) return;
 
-        _subscription = new Subscription(_session.DefaultSubscription)
+        _subscription = new Subscription(_subSession.DefaultSubscription)
         {
             PublishingInterval = publishingIntervalMs,
             PublishingEnabled = true
         };
-        _session.AddSubscription(_subscription);
+        _subSession.AddSubscription(_subscription);
         _subscription.Create();
         Log($"Subscription created (pub interval: {publishingIntervalMs} ms)");
     }
@@ -211,17 +244,40 @@ public class OpcUaClientService : IDisposable
         Log($"Subscribed: {nodeId}");
     }
 
-    public void RemoveSubscriptionNode(string nodeId)
+    /// <summary>
+    /// 해당 Node의 MonitoredItem을 서버에서 삭제해 구독을 해지한다.
+    /// 실제로 해지했을 때만 true를 반환한다.
+    /// </summary>
+    public bool RemoveSubscriptionNode(string nodeId)
     {
-        if (_subscription == null) return;
+        if (_subscription == null)
+        {
+            Log($"Unsubscribe skipped (no subscription): {nodeId}");
+            return false;
+        }
 
         var parsedId = ParseNodeId(nodeId);
         var item = _subscription.MonitoredItems.FirstOrDefault(m => m.StartNodeId == parsedId);
-        if (item == null) return;
+        if (item == null)
+        {
+            Log($"Unsubscribe skipped (not subscribed): {nodeId}");
+            return false;
+        }
 
-        _subscription.RemoveItem(item);
-        _subscription.ApplyChanges();
+        try
+        {
+            item.Notification -= OnMonitoredItemNotification;
+            _subscription.RemoveItem(item);
+            _subscription.ApplyChanges();
+        }
+        catch (Exception ex)
+        {
+            Log($"Unsubscribe failed: {nodeId} - {ex.Message}");
+            return false;
+        }
+
         Log($"Unsubscribed: {nodeId}");
+        return true;
     }
 
     public void RemoveSubscription()
@@ -229,7 +285,7 @@ public class OpcUaClientService : IDisposable
         if (_subscription == null) return;
         try
         {
-            _session?.RemoveSubscription(_subscription);
+            _subSession?.RemoveSubscription(_subscription);
             _subscription.Dispose();
         }
         catch { }

@@ -26,6 +26,9 @@ public partial class MainForm : Form
         _subSource.DataSource = _subItems;
         subDataGridView.DataSource = _subSource;
 
+        pollSessionTextBox.Text = _client.PollSessionName;
+        subSessionTextBox.Text = _client.SubSessionName;
+
         UpdateConnectionButtons(false);
     }
 
@@ -70,6 +73,36 @@ public partial class MainForm : Form
         item.UpdateCount++;
     }
 
+    // ── Session names ─────────────────────────────────────────────────────
+
+    private void setPollSessionButton_Click(object sender, EventArgs e)
+    {
+        var name = pollSessionTextBox.Text.Trim();
+        if (string.IsNullOrEmpty(name))
+        {
+            MessageBox.Show("Session 이름을 입력하세요.", "알림", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        _client.PollSessionName = name;
+        pollSessionTextBox.Text = name;
+        AppendLog($"Polling session name set: '{name}'" + (_client.IsConnected ? " (다음 Connect부터 적용)" : ""));
+    }
+
+    private void setSubSessionButton_Click(object sender, EventArgs e)
+    {
+        var name = subSessionTextBox.Text.Trim();
+        if (string.IsNullOrEmpty(name))
+        {
+            MessageBox.Show("Session 이름을 입력하세요.", "알림", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        _client.SubSessionName = name;
+        subSessionTextBox.Text = name;
+        AppendLog($"Subscription session name set: '{name}'" + (_client.IsConnected ? " (다음 Connect부터 적용)" : ""));
+    }
+
     // ── Connection ────────────────────────────────────────────────────────
 
     private async void connectButton_Click(object sender, EventArgs e)
@@ -108,6 +141,15 @@ public partial class MainForm : Form
         stopPollingButton.Enabled = false;
 
         _client.Disconnect();
+
+        // 연결이 끊기면 서버 쪽 구독도 사라지므로 목록의 구독 상태도 해제로 맞춘다.
+        foreach (var item in _subItems.Where(i => i.Subscribed))
+        {
+            item.Subscribed = false;
+            item.Status = "Unsubscribed";
+        }
+        _subSource.ResetBindings(false);
+
         UpdateConnectionButtons(false);
         statusLabel.Text = "Disconnected";
     }
@@ -181,7 +223,8 @@ public partial class MainForm : Form
         var nodeId = subNodeIdTextBox.Text.Trim();
         if (string.IsNullOrEmpty(nodeId)) return;
 
-        if (_subItems.Any(i => i.NodeId == nodeId))
+        var existing = _subItems.FirstOrDefault(i => i.NodeId == nodeId);
+        if (existing is { Subscribed: true })
         {
             AppendLog($"이미 구독 중: {nodeId}");
             return;
@@ -191,15 +234,51 @@ public partial class MainForm : Form
         _client.EnsureSubscription(pubInterval);
         _client.AddSubscriptionNode(nodeId);
 
-        _subItems.Add(new NodeItem { NodeId = nodeId, Status = "Waiting" });
+        if (existing != null)
+        {
+            // 구독 해지된 항목을 다시 구독하는 경우: 행은 유지하고 상태만 되돌린다.
+            existing.Subscribed = true;
+            existing.Status = "Waiting";
+        }
+        else
+        {
+            _subItems.Add(new NodeItem { NodeId = nodeId, Status = "Waiting", Subscribed = true });
+        }
+
         _subSource.ResetBindings(false);
         subNodeIdTextBox.Clear();
     }
 
+    /// <summary>선택한 행을 서버에서 구독 해지한다. 행은 목록에 남는다(다시 Subscribe 가능).</summary>
+    private void unsubscribeSubNodeButton_Click(object sender, EventArgs e)
+    {
+        if (subDataGridView.CurrentRow?.DataBoundItem is not NodeItem item) return;
+
+        if (!item.Subscribed)
+        {
+            AppendLog($"이미 구독 해지됨: {item.NodeId}");
+            return;
+        }
+
+        if (!_client.RemoveSubscriptionNode(item.NodeId))
+        {
+            AppendLog($"구독 해지 실패: {item.NodeId}");
+            return;
+        }
+
+        item.Subscribed = false;
+        item.Status = "Unsubscribed";
+        _subSource.ResetBindings(false);
+    }
+
+    /// <summary>선택한 행을 목록에서 삭제한다. 구독 중이면 서버 구독도 함께 해지한다.</summary>
     private void removeSubNodeButton_Click(object sender, EventArgs e)
     {
         if (subDataGridView.CurrentRow?.DataBoundItem is not NodeItem item) return;
-        _client.RemoveSubscriptionNode(item.NodeId);
+
+        if (item.Subscribed)
+            _client.RemoveSubscriptionNode(item.NodeId);
+
         _subItems.Remove(item);
         _subSource.ResetBindings(false);
         AppendLog($"Subscription removed: {item.NodeId}");
