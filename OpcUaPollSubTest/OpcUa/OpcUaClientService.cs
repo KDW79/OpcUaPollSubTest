@@ -1,5 +1,6 @@
 using Opc.Ua;
 using Opc.Ua.Client;
+using Opc.Ua.Client.ComplexTypes;
 using Opc.Ua.Configuration;
 
 namespace OpcUaPollSubTest.OpcUa;
@@ -95,8 +96,9 @@ public class OpcUaClientService : IDisposable
         Log($"Connected: {endpointUrl} (session은 Start Polling / Subscribe 시 생성)");
     }
 
-    private Task<Session> CreateSessionAsync(ConfiguredEndpoint endpoint, string sessionName) =>
-        Task.Run(() => Session.Create(
+    private async Task<Session> CreateSessionAsync(ConfiguredEndpoint endpoint, string sessionName)
+    {
+        var session = await Task.Run(() => Session.Create(
             _config!,
             endpoint,
             false,
@@ -104,6 +106,29 @@ public class OpcUaClientService : IDisposable
             60000u,
             new UserIdentity(new AnonymousIdentityToken()),
             null));
+
+        await LoadComplexTypesAsync(session);
+        return session;
+    }
+
+    /// <summary>
+    /// 서버의 struct(사용자 정의 DataType) 정의를 읽어 와서 이 session이 struct를 필드 단위로 디코딩하게 한다.
+    /// 이걸 하지 않으면 struct 값이 해석되지 않은 Byte[N]으로만 보인다.
+    /// </summary>
+    private async Task LoadComplexTypesAsync(Session session)
+    {
+        try
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var complexTypes = new ComplexTypeSystem(session);
+            await Task.Run(() => complexTypes.Load());
+            Log($"Struct 타입 정의 로드 완료 ({sw.ElapsedMilliseconds} ms)");
+        }
+        catch (Exception ex)
+        {
+            Log($"Struct 타입 정의 로드 실패(struct가 Byte[]로 보일 수 있음): {ex.Message}");
+        }
+    }
 
     private static void CloseSession(ref Session? session)
     {

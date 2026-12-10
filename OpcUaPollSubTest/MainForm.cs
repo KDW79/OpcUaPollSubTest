@@ -9,6 +9,9 @@ public partial class MainForm : Form
     private const string PollSource = "Poll";
     private const string SubSource = "Sub";
 
+    /// <summary>struct/array 하나를 Trend로 볼 수 있는 최대 내부 항목 수.</summary>
+    private const int MaxTrendElements = 5;
+
     private readonly OpcUaClientService _client = new();
     private readonly BindingSource _pollSource = new();
     private readonly BindingSource _subSource = new();
@@ -62,9 +65,20 @@ public partial class MainForm : Form
             if (e.RowIndex < 0 || e.ColumnIndex != plotColumn.Index) return;
             if (grid.Rows[e.RowIndex].DataBoundItem is not NodeItem item) return;
 
-            _trendStore.SetPlotted(source, item.NodeId, item.Plot);
-            _nonNumericWarned.Remove($"{source}|{item.NodeId}");
-            AppendLog($"Trend {(item.Plot ? "표시" : "숨김")}: [{source}] {item.NodeId}");
+            // 하위 행의 체크는 부모 행을 따른다. 항목 하나만 따로 고르는 건 지원하지 않는다.
+            var row = item.IsChild ? item.Parent! : item;
+            bool plot = item.Plot;
+
+            row.Plot = plot;
+            foreach (var child in items.Where(i => i.IsChild && i.Parent == row))
+                child.Plot = plot;
+
+            _trendStore.SetGroupPlotted(source, row.NodeId, plot);
+            _nonNumericWarned.RemoveWhere(k => k.StartsWith($"{source}|{row.NodeId}"));
+            AppendLog($"Trend {(plot ? "표시" : "숨김")}: [{source}] {row.NodeId}"
+                      + (row.ElementCount > 0 ? $" (항목 {row.ElementCount}개)" : ""));
+
+            grid.InvalidateColumn(plotColumn.Index);
         };
     }
 
@@ -86,43 +100,128 @@ public partial class MainForm : Form
     private void HandleValueChanged(NodeValueChangedEventArgs e)
     {
         if (e.Source == "Poll")
+            ApplyValue(PollSource, _pollItems, _pollSource, e);
+        else
+            ApplyValue(SubSource, _subItems, _subSource, e);
+    }
+
+    private void ApplyValue(string source, List<NodeItem> items, BindingSource binding, NodeValueChangedEventArgs e)
+    {
+        var item = items.FirstOrDefault(i => !i.IsChild && i.NodeId == e.NodeId);
+        if (item == null) return;
+
+        var flat = ValueFlattener.TryFlatten(e.Value);
+        UpdateItem(item, e, flat);
+
+        if (flat == null)
         {
-            var item = _pollItems.FirstOrDefault(i => i.NodeId == e.NodeId);
-            if (item == null) return;
-            UpdateItem(item, e);
-            RecordTrend(PollSource, item, e);
-            _pollSource.ResetBindings(false);
+            // 스칼라로 돌아왔다면 남아 있던 하위 행을 정리한다.
+            RemoveChildRows(items, item);
+            RecordTrend(source, item, e.StatusCode, e.Value);
         }
         else
         {
-            var item = _subItems.FirstOrDefault(i => i.NodeId == e.NodeId);
-            if (item == null) return;
-            UpdateItem(item, e);
-            RecordTrend(SubSource, item, e);
-            _subSource.ResetBindings(false);
+            SyncChildRows(items, item, flat, e);
+            foreach (var element in flat.Elements)
+                RecordTrend(source, item, e.StatusCode, element.Value, element.Path);
+        }
+
+        binding.ResetBindings(false);
+    }
+
+    /// <summary>부모 행 바로 아래에 항목별 하위 행을 만들거나 갱신한다. 항목 구성이 같으면 행을 재사용한다.</summary>
+    private void SyncChildRows(List<NodeItem> items, NodeItem parent, FlattenResult flat, NodeValueChangedEventArgs e)
+    {
+        int parentIndex = items.IndexOf(parent);
+        var existing = items.Skip(parentIndex + 1).TakeWhile(i => i.IsChild && i.Parent == parent).ToList();
+
+        bool sameShape = existing.Count == flat.Elements.Count
+            && existing.Zip(flat.Elements).All(p => p.First.ElementPath == p.Second.Path);
+
+        if (!sameShape)
+        {
+            // 항목 구성이 바뀌면(예: 배열 길이 변화) 하위 행을 다시 만든다. Trend 체크 상태는 부모를 따른다.
+            foreach (var old in existing) items.Remove(old);
+            existing = flat.Elements.Select(el => new NodeItem
+            {
+                NodeId = parent.NodeId,
+                IsChild = true,
+                Parent = parent,
+                ElementPath = el.Path,
+                Plot = parent.Plot,
+                Subscribed = parent.Subscribed
+            }).ToList();
+            items.InsertRange(parentIndex + 1, existing);
+        }
+
+        for (int i = 0; i < existing.Count; i++)
+        {
+            var child = existing[i];
+            child.Value = ValueFlattener.FormatLeaf(flat.Elements[i].Value);
+            child.Timestamp = parent.Timestamp;
+            child.Status = e.StatusCode;
+            child.UpdateCount = parent.UpdateCount;
+        }
+    }
+
+    private static void RemoveChildRows(List<NodeItem> items, NodeItem parent) =>
+        items.RemoveAll(i => i.IsChild && i.Parent == parent);
+
+    /// <summary>
+    /// 체크된 Node(또는 struct/array의 항목)의 값을 Trend에 기록한다.
+    /// X축은 Polling/Subscription 모두 "값을 받은 시점"(이 PC의 시각)을 쓰므로
+    /// 두 기능의 신호가 같은 시간축 위에 놓인다.
+    /// </summary>
+    private void RecordTrend(string source, NodeItem item, string status, object? value, string elementPath = "")
+    {
+        if (!item.Plot || status != "Good") return;
+
+        string key = elementPath.Length == 0 ? item.NodeId
+            : elementPath.StartsWith('[') ? item.NodeId + elementPath
+            : item.NodeId + "." + elementPath;
+
+        if (TrendStore.TryToDouble(value, out double number))
+        {
+            _trendStore.SetPlotted(source, key, true, item.NodeId);
+            _trendStore.Add(source, key, DateTime.UtcNow, number);
+        }
+        else if (_nonNumericWarned.Add($"{source}|{key}"))
+        {
+            AppendLog($"Trend 불가(숫자/bool 아님): [{source}] {key} = {ValueFlattener.FormatLeaf(value)}");
         }
     }
 
     /// <summary>
-    /// 체크된 Node의 값을 Trend에 기록한다. X축은 Polling/Subscription 모두
-    /// "값을 받은 시점"(이 PC의 시각)을 쓰므로 두 기능의 신호가 같은 시간축 위에 놓인다.
+    /// Trend 대상 중 struct/array 항목이 너무 많은 행을 찾아 목록에 담는다.
+    /// 값을 아직 못 받아서 항목 수를 모르는 행은 검사하지 않는다.
     /// </summary>
-    private void RecordTrend(string source, NodeItem item, NodeValueChangedEventArgs e)
+    private static void CollectOverLimit(string source, List<NodeItem> items, List<string> offenders)
     {
-        if (!item.Plot) return;
-
-        if (e.StatusCode == "Good" && TrendStore.TryToDouble(e.Value, out double value))
+        foreach (var item in items.Where(i => !i.IsChild && i.Plot && i.ElementCount > MaxTrendElements))
         {
-            _trendStore.Add(source, item.NodeId, DateTime.UtcNow, value);
-        }
-        else if (e.StatusCode == "Good" && _nonNumericWarned.Add($"{source}|{item.NodeId}"))
-        {
-            AppendLog($"Trend 불가(숫자/bool 아님): [{source}] {item.NodeId} = {e.Value ?? "(null)"}");
+            string count = item.ElementsTruncated ? $"{item.ElementCount}개 이상" : $"{item.ElementCount}개";
+            offenders.Add($"[{source}] {item.NodeId}  ({count})");
         }
     }
 
     private void viewTrendButton_Click(object? sender, EventArgs e)
     {
+        var offenders = new List<string>();
+        CollectOverLimit(PollSource, _pollItems, offenders);
+        CollectOverLimit(SubSource, _subItems, offenders);
+
+        if (offenders.Count > 0)
+        {
+            MessageBox.Show(
+                $"struct/array의 내부 항목이 {MaxTrendElements}개를 넘는 Node는 너무 많은 항목이라 Trend로 볼 수 없습니다.\n\n"
+                + string.Join("\n", offenders)
+                + "\n\nTrend 선택을 모두 초기화합니다.",
+                "Trend 불가", MessageBoxButtons.OK, MessageBoxIcon.Error);
+
+            ResetTrendSelection();
+            return;
+        }
+
         if (_trendForm is { IsDisposed: false })
         {
             if (_trendForm.WindowState == FormWindowState.Minimized)
@@ -136,12 +235,27 @@ public partial class MainForm : Form
         _trendForm.Show(this);
     }
 
-    private static void UpdateItem(NodeItem item, NodeValueChangedEventArgs e)
+    private static void UpdateItem(NodeItem item, NodeValueChangedEventArgs e, FlattenResult? flat)
     {
-        item.Value = e.Value?.ToString() ?? "(null)";
+        item.Value = flat?.Summary ?? ValueFlattener.FormatLeaf(e.Value);
+        item.ElementCount = flat?.Elements.Count ?? 0;
+        item.ElementsTruncated = flat?.Truncated ?? false;
         item.Timestamp = e.SourceTimestamp.ToLocalTime().ToString("HH:mm:ss.fff");
         item.Status = e.StatusCode;
         item.UpdateCount++;
+    }
+
+    /// <summary>모든 Trend 체크를 해제하고 Trend 데이터를 비운다.</summary>
+    private void ResetTrendSelection()
+    {
+        _trendStore.Clear();
+        _trendStore.ClearAll();
+        _nonNumericWarned.Clear();
+
+        foreach (var item in _pollItems.Concat(_subItems)) item.Plot = false;
+        _pollSource.ResetBindings(false);
+        _subSource.ResetBindings(false);
+        AppendLog("Trend 선택을 초기화했습니다.");
     }
 
     // ── Session names ─────────────────────────────────────────────────────
@@ -247,9 +361,11 @@ public partial class MainForm : Form
 
     private void removePollNodeButton_Click(object sender, EventArgs e)
     {
-        if (pollDataGridView.CurrentRow?.DataBoundItem is not NodeItem item) return;
+        if (pollDataGridView.CurrentRow?.DataBoundItem is not NodeItem selected) return;
+        var item = selected.IsChild ? selected.Parent! : selected; // 하위 행을 골라도 부모 행 전체를 삭제한다
         _client.RemovePollNode(item.NodeId);
         _trendStore.Remove(PollSource, item.NodeId);
+        RemoveChildRows(_pollItems, item);
         _pollItems.Remove(item);
         _pollSource.ResetBindings(false);
         AppendLog($"Poll node removed: {item.NodeId}");
@@ -355,7 +471,8 @@ public partial class MainForm : Form
     /// <summary>선택한 행을 서버에서 구독 해지한다. 행은 목록에 남는다(다시 Subscribe 가능).</summary>
     private void unsubscribeSubNodeButton_Click(object sender, EventArgs e)
     {
-        if (subDataGridView.CurrentRow?.DataBoundItem is not NodeItem item) return;
+        if (subDataGridView.CurrentRow?.DataBoundItem is not NodeItem selected) return;
+        var item = selected.IsChild ? selected.Parent! : selected;
 
         if (!item.Subscribed)
         {
@@ -377,12 +494,14 @@ public partial class MainForm : Form
     /// <summary>선택한 행을 목록에서 삭제한다. 구독 중이면 서버 구독도 함께 해지한다.</summary>
     private void removeSubNodeButton_Click(object sender, EventArgs e)
     {
-        if (subDataGridView.CurrentRow?.DataBoundItem is not NodeItem item) return;
+        if (subDataGridView.CurrentRow?.DataBoundItem is not NodeItem selected) return;
+        var item = selected.IsChild ? selected.Parent! : selected; // 하위 행을 골라도 부모 행 전체를 삭제한다
 
         if (item.Subscribed)
             _client.RemoveSubscriptionNode(item.NodeId);
 
         _trendStore.Remove(SubSource, item.NodeId);
+        RemoveChildRows(_subItems, item);
         _subItems.Remove(item);
         _subSource.ResetBindings(false);
         AppendLog($"Subscription removed: {item.NodeId}");

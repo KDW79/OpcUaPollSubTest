@@ -454,7 +454,7 @@
             //
             // colPollNodeId
             //
-            this.colPollNodeId.DataPropertyName = "NodeId";
+            this.colPollNodeId.DataPropertyName = "DisplayText";
             this.colPollNodeId.HeaderText = "Node ID";
             this.colPollNodeId.MinimumWidth = 100;
             this.colPollNodeId.Name = "colPollNodeId";
@@ -690,7 +690,7 @@
             //
             // colSubNodeId
             //
-            this.colSubNodeId.DataPropertyName = "NodeId";
+            this.colSubNodeId.DataPropertyName = "DisplayText";
             this.colSubNodeId.HeaderText = "Node ID";
             this.colSubNodeId.MinimumWidth = 100;
             this.colSubNodeId.Name = "colSubNodeId";
