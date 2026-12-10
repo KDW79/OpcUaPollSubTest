@@ -41,6 +41,7 @@
             this.securityComboBox = new System.Windows.Forms.ComboBox();
             this.connectButton = new System.Windows.Forms.Button();
             this.disconnectButton = new System.Windows.Forms.Button();
+            this.viewTrendButton = new System.Windows.Forms.Button();
             this.mainTabControl = new System.Windows.Forms.TabControl();
             this.pollingTabPage = new System.Windows.Forms.TabPage();
             this.pollTabLayout = new System.Windows.Forms.TableLayoutPanel();
@@ -58,6 +59,7 @@
             this.startPollingButton = new System.Windows.Forms.Button();
             this.stopPollingButton = new System.Windows.Forms.Button();
             this.pollDataGridView = new System.Windows.Forms.DataGridView();
+            this.colPollPlot = new System.Windows.Forms.DataGridViewCheckBoxColumn();
             this.colPollNodeId = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.colPollValue = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.colPollTs = new System.Windows.Forms.DataGridViewTextBoxColumn();
@@ -77,6 +79,7 @@
             this.unsubscribeSubNodeButton = new System.Windows.Forms.Button();
             this.removeSubNodeButton = new System.Windows.Forms.Button();
             this.subDataGridView = new System.Windows.Forms.DataGridView();
+            this.colSubPlot = new System.Windows.Forms.DataGridViewCheckBoxColumn();
             this.colSubNodeId = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.colSubValue = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.colSubTs = new System.Windows.Forms.DataGridViewTextBoxColumn();
@@ -106,7 +109,7 @@
             //
             this.statusStrip.Items.AddRange(new System.Windows.Forms.ToolStripItem[] {
             this.statusLabel});
-            this.statusStrip.Location = new System.Drawing.Point(0, 699);
+            this.statusStrip.Location = new System.Drawing.Point(0, 733);
             this.statusStrip.Name = "statusStrip";
             this.statusStrip.Size = new System.Drawing.Size(944, 22);
             this.statusStrip.TabIndex = 1;
@@ -131,10 +134,10 @@
             this.mainLayout.Name = "mainLayout";
             this.mainLayout.Padding = new System.Windows.Forms.Padding(4);
             this.mainLayout.RowCount = 3;
-            this.mainLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 92F));
+            this.mainLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 126F));
             this.mainLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Percent, 100F));
             this.mainLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 165F));
-            this.mainLayout.Size = new System.Drawing.Size(944, 699);
+            this.mainLayout.Size = new System.Drawing.Size(944, 733);
             this.mainLayout.TabIndex = 0;
             //
             // connectionGroupBox
@@ -145,11 +148,12 @@
             this.connectionGroupBox.Controls.Add(this.securityComboBox);
             this.connectionGroupBox.Controls.Add(this.connectButton);
             this.connectionGroupBox.Controls.Add(this.disconnectButton);
+            this.connectionGroupBox.Controls.Add(this.viewTrendButton);
             this.connectionGroupBox.Dock = System.Windows.Forms.DockStyle.Fill;
             this.connectionGroupBox.Location = new System.Drawing.Point(7, 7);
             this.connectionGroupBox.Name = "connectionGroupBox";
             this.connectionGroupBox.Padding = new System.Windows.Forms.Padding(8, 4, 8, 4);
-            this.connectionGroupBox.Size = new System.Drawing.Size(930, 86);
+            this.connectionGroupBox.Size = new System.Drawing.Size(930, 120);
             this.connectionGroupBox.TabIndex = 0;
             this.connectionGroupBox.TabStop = false;
             this.connectionGroupBox.Text = "Connection";
@@ -214,12 +218,22 @@
             this.disconnectButton.UseVisualStyleBackColor = true;
             this.disconnectButton.Click += new System.EventHandler(this.disconnectButton_Click);
             //
+            // viewTrendButton
+            //
+            this.viewTrendButton.Location = new System.Drawing.Point(110, 88);
+            this.viewTrendButton.Name = "viewTrendButton";
+            this.viewTrendButton.Size = new System.Drawing.Size(180, 28);
+            this.viewTrendButton.TabIndex = 6;
+            this.viewTrendButton.Text = "Trend 보기";
+            this.viewTrendButton.UseVisualStyleBackColor = true;
+            this.viewTrendButton.Click += new System.EventHandler(this.viewTrendButton_Click);
+            //
             // mainTabControl
             //
             this.mainTabControl.Controls.Add(this.pollingTabPage);
             this.mainTabControl.Controls.Add(this.subscriptionTabPage);
             this.mainTabControl.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.mainTabControl.Location = new System.Drawing.Point(7, 99);
+            this.mainTabControl.Location = new System.Drawing.Point(7, 133);
             this.mainTabControl.Name = "mainTabControl";
             this.mainTabControl.SelectedIndex = 0;
             this.mainTabControl.Size = new System.Drawing.Size(930, 404);
@@ -416,6 +430,7 @@
             this.pollDataGridView.ColumnHeadersDefaultCellStyle = dataGridViewCellStyle2;
             this.pollDataGridView.ColumnHeadersHeightSizeMode = System.Windows.Forms.DataGridViewColumnHeadersHeightSizeMode.AutoSize;
             this.pollDataGridView.Columns.AddRange(new System.Windows.Forms.DataGridViewColumn[] {
+            this.colPollPlot,
             this.colPollNodeId,
             this.colPollValue,
             this.colPollTs,
@@ -424,11 +439,18 @@
             this.pollDataGridView.Dock = System.Windows.Forms.DockStyle.Fill;
             this.pollDataGridView.Location = new System.Drawing.Point(3, 155);
             this.pollDataGridView.Name = "pollDataGridView";
-            this.pollDataGridView.ReadOnly = true;
             this.pollDataGridView.RowHeadersVisible = false;
             this.pollDataGridView.SelectionMode = System.Windows.Forms.DataGridViewSelectionMode.FullRowSelect;
             this.pollDataGridView.Size = new System.Drawing.Size(916, 218);
             this.pollDataGridView.TabIndex = 2;
+            //
+            // colPollPlot
+            //
+            this.colPollPlot.DataPropertyName = "Plot";
+            this.colPollPlot.HeaderText = "Trend";
+            this.colPollPlot.MinimumWidth = 45;
+            this.colPollPlot.Name = "colPollPlot";
+            this.colPollPlot.Width = 50;
             //
             // colPollNodeId
             //
@@ -644,6 +666,7 @@
             this.subDataGridView.ColumnHeadersDefaultCellStyle = dataGridViewCellStyle4;
             this.subDataGridView.ColumnHeadersHeightSizeMode = System.Windows.Forms.DataGridViewColumnHeadersHeightSizeMode.AutoSize;
             this.subDataGridView.Columns.AddRange(new System.Windows.Forms.DataGridViewColumn[] {
+            this.colSubPlot,
             this.colSubNodeId,
             this.colSubValue,
             this.colSubTs,
@@ -652,11 +675,18 @@
             this.subDataGridView.Dock = System.Windows.Forms.DockStyle.Fill;
             this.subDataGridView.Location = new System.Drawing.Point(3, 117);
             this.subDataGridView.Name = "subDataGridView";
-            this.subDataGridView.ReadOnly = true;
             this.subDataGridView.RowHeadersVisible = false;
             this.subDataGridView.SelectionMode = System.Windows.Forms.DataGridViewSelectionMode.FullRowSelect;
             this.subDataGridView.Size = new System.Drawing.Size(916, 256);
             this.subDataGridView.TabIndex = 1;
+            //
+            // colSubPlot
+            //
+            this.colSubPlot.DataPropertyName = "Plot";
+            this.colSubPlot.HeaderText = "Trend";
+            this.colSubPlot.MinimumWidth = 45;
+            this.colSubPlot.Name = "colSubPlot";
+            this.colSubPlot.Width = 50;
             //
             // colSubNodeId
             //
@@ -707,7 +737,7 @@
             //
             this.logGroupBox.Controls.Add(this.logRichTextBox);
             this.logGroupBox.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.logGroupBox.Location = new System.Drawing.Point(7, 509);
+            this.logGroupBox.Location = new System.Drawing.Point(7, 543);
             this.logGroupBox.Name = "logGroupBox";
             this.logGroupBox.Size = new System.Drawing.Size(930, 159);
             this.logGroupBox.TabIndex = 2;
@@ -733,11 +763,11 @@
             //
             this.AutoScaleDimensions = new System.Drawing.SizeF(7F, 15F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
-            this.ClientSize = new System.Drawing.Size(944, 721);
+            this.ClientSize = new System.Drawing.Size(944, 755);
             this.Controls.Add(this.mainLayout);
             this.Controls.Add(this.statusStrip);
             this.Font = new System.Drawing.Font("Segoe UI", 9F, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point, ((byte)(0)));
-            this.MinimumSize = new System.Drawing.Size(920, 700);
+            this.MinimumSize = new System.Drawing.Size(920, 734);
             this.Name = "MainForm";
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
             this.Text = "OPC UA Poll & Subscription Tester";
@@ -780,6 +810,7 @@
         private System.Windows.Forms.ComboBox securityComboBox;
         private System.Windows.Forms.Button connectButton;
         private System.Windows.Forms.Button disconnectButton;
+        private System.Windows.Forms.Button viewTrendButton;
 
         // TabControl
         private System.Windows.Forms.TabControl mainTabControl;
@@ -802,6 +833,7 @@
         private System.Windows.Forms.Button startPollingButton;
         private System.Windows.Forms.Button stopPollingButton;
         private System.Windows.Forms.DataGridView pollDataGridView;
+        private System.Windows.Forms.DataGridViewCheckBoxColumn colPollPlot;
         private System.Windows.Forms.DataGridViewTextBoxColumn colPollNodeId;
         private System.Windows.Forms.DataGridViewTextBoxColumn colPollValue;
         private System.Windows.Forms.DataGridViewTextBoxColumn colPollTs;
@@ -822,6 +854,7 @@
         private System.Windows.Forms.Button unsubscribeSubNodeButton;
         private System.Windows.Forms.Button removeSubNodeButton;
         private System.Windows.Forms.DataGridView subDataGridView;
+        private System.Windows.Forms.DataGridViewCheckBoxColumn colSubPlot;
         private System.Windows.Forms.DataGridViewTextBoxColumn colSubNodeId;
         private System.Windows.Forms.DataGridViewTextBoxColumn colSubValue;
         private System.Windows.Forms.DataGridViewTextBoxColumn colSubTs;

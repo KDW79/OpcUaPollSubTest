@@ -1,15 +1,24 @@
 using OpcUaPollSubTest.Models;
 using OpcUaPollSubTest.OpcUa;
+using OpcUaPollSubTest.Trend;
 
 namespace OpcUaPollSubTest;
 
 public partial class MainForm : Form
 {
+    private const string PollSource = "Poll";
+    private const string SubSource = "Sub";
+
     private readonly OpcUaClientService _client = new();
     private readonly BindingSource _pollSource = new();
     private readonly BindingSource _subSource = new();
     private readonly List<NodeItem> _pollItems = [];
     private readonly List<NodeItem> _subItems = [];
+
+    // Polling / Subscription 양쪽에서 체크된 Node가 하나의 Trend 창에 모인다.
+    private readonly TrendStore _trendStore = new();
+    private TrendForm? _trendForm;
+    private readonly HashSet<string> _nonNumericWarned = [];
 
     public MainForm()
     {
@@ -32,7 +41,31 @@ public partial class MainForm : Form
         pollIntervalNumeric.ValueChanged += pollIntervalNumeric_ValueChanged;
         subIntervalNumeric.ValueChanged += subIntervalNumeric_ValueChanged;
 
+        HookPlotCheckBoxes(pollDataGridView, colPollPlot, PollSource, _pollItems);
+        HookPlotCheckBoxes(subDataGridView, colSubPlot, SubSource, _subItems);
+
         UpdateConnectionButtons(false);
+    }
+
+    /// <summary>Trend 체크박스를 누르는 즉시 값이 확정되도록 하고, 확정되면 Trend 표시 대상에 반영한다.</summary>
+    private void HookPlotCheckBoxes(DataGridView grid, DataGridViewCheckBoxColumn plotColumn,
+        string source, List<NodeItem> items)
+    {
+        grid.CurrentCellDirtyStateChanged += (_, _) =>
+        {
+            if (grid.IsCurrentCellDirty && grid.CurrentCell?.OwningColumn == plotColumn)
+                grid.CommitEdit(DataGridViewDataErrorContexts.Commit);
+        };
+
+        grid.CellValueChanged += (_, e) =>
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex != plotColumn.Index) return;
+            if (grid.Rows[e.RowIndex].DataBoundItem is not NodeItem item) return;
+
+            _trendStore.SetPlotted(source, item.NodeId, item.Plot);
+            _nonNumericWarned.Remove($"{source}|{item.NodeId}");
+            AppendLog($"Trend {(item.Plot ? "표시" : "숨김")}: [{source}] {item.NodeId}");
+        };
     }
 
     private void HookClientEvents()
@@ -57,6 +90,7 @@ public partial class MainForm : Form
             var item = _pollItems.FirstOrDefault(i => i.NodeId == e.NodeId);
             if (item == null) return;
             UpdateItem(item, e);
+            RecordTrend(PollSource, item, e);
             _pollSource.ResetBindings(false);
         }
         else
@@ -64,8 +98,42 @@ public partial class MainForm : Form
             var item = _subItems.FirstOrDefault(i => i.NodeId == e.NodeId);
             if (item == null) return;
             UpdateItem(item, e);
+            RecordTrend(SubSource, item, e);
             _subSource.ResetBindings(false);
         }
+    }
+
+    /// <summary>
+    /// 체크된 Node의 값을 Trend에 기록한다. X축은 Polling/Subscription 모두
+    /// "값을 받은 시점"(이 PC의 시각)을 쓰므로 두 기능의 신호가 같은 시간축 위에 놓인다.
+    /// </summary>
+    private void RecordTrend(string source, NodeItem item, NodeValueChangedEventArgs e)
+    {
+        if (!item.Plot) return;
+
+        if (e.StatusCode == "Good" && TrendStore.TryToDouble(e.Value, out double value))
+        {
+            _trendStore.Add(source, item.NodeId, DateTime.UtcNow, value);
+        }
+        else if (e.StatusCode == "Good" && _nonNumericWarned.Add($"{source}|{item.NodeId}"))
+        {
+            AppendLog($"Trend 불가(숫자/bool 아님): [{source}] {item.NodeId} = {e.Value ?? "(null)"}");
+        }
+    }
+
+    private void viewTrendButton_Click(object? sender, EventArgs e)
+    {
+        if (_trendForm is { IsDisposed: false })
+        {
+            if (_trendForm.WindowState == FormWindowState.Minimized)
+                _trendForm.WindowState = FormWindowState.Normal;
+            _trendForm.Activate();
+            return;
+        }
+
+        _trendForm = new TrendForm(_trendStore);
+        _trendForm.FormClosed += (_, _) => _trendForm = null;
+        _trendForm.Show(this);
     }
 
     private static void UpdateItem(NodeItem item, NodeValueChangedEventArgs e)
@@ -181,6 +249,7 @@ public partial class MainForm : Form
     {
         if (pollDataGridView.CurrentRow?.DataBoundItem is not NodeItem item) return;
         _client.RemovePollNode(item.NodeId);
+        _trendStore.Remove(PollSource, item.NodeId);
         _pollItems.Remove(item);
         _pollSource.ResetBindings(false);
         AppendLog($"Poll node removed: {item.NodeId}");
@@ -313,6 +382,7 @@ public partial class MainForm : Form
         if (item.Subscribed)
             _client.RemoveSubscriptionNode(item.NodeId);
 
+        _trendStore.Remove(SubSource, item.NodeId);
         _subItems.Remove(item);
         _subSource.ResetBindings(false);
         AppendLog($"Subscription removed: {item.NodeId}");
@@ -336,6 +406,7 @@ public partial class MainForm : Form
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         _client.Dispose();
+        _trendForm?.Close();
         base.OnFormClosing(e);
     }
 }
